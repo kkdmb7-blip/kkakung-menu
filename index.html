@@ -1155,9 +1155,11 @@ async function recordThisWeek(weekKey, menuData) {
   menuData.forEach(day => {
     if (day.type === 'yushik') {
       day.menus.forEach(m => {
-        if (m.type === 'hanwoo') usedHanwoo.push(`${m.mainVeggie}|${m.subVeggie || ''}`);
-        else if (m.type === 'chicken') usedChicken.push(`${m.mainVeggie}|${m.subVeggie || ''}`);
-        else usedP3.push(`${m.mainProtein}|${m.subVeggie || ''}`);
+        // ② 손으로 고친 메뉴는 mainVeggie/subVeggie 칸이 어긋나 있을 수 있다(둘째가 '한우육수'로 저장된 적 있음) — 재료에서 읽는다
+        const cb = comboOf(m);
+        if (m.type === 'hanwoo') usedHanwoo.push(`${cb.main}|${cb.sub}`);
+        else if (m.type === 'chicken') usedChicken.push(`${cb.main}|${cb.sub}`);
+        else usedP3.push(`${cb.main}|${cb.sub}`);
       });
     }
   });
@@ -1254,19 +1256,34 @@ function weekSubs(used, key) {
 // 재료 하나당 최대 등장 횟수(기본 3/5)를 넘기는 반찬은 건너뜀 — 예전엔 그냥 섞어서 앞 5개를
 // 잘랐는데, 재료 풀에서 당근처럼 여러 반찬에 공통으로 들어가는 재료 비중이 높아서 5개 중 4~5개에
 // 같은 재료가 몰리는 경우가 실제로 있었음.
-function pickBanchanSet(pool, count = 5, maxPerIngredient = 3) {
+function pickBanchanSet(pool, count = 5, maxPerIngredient = 3, seed = []) {
   const shuffled = shuffle(pool);
   const picked = [];
   const ingredientCount = {};
   const ingredientsOf = item => item.ingredients.split(',').map(s => s.trim()).filter(Boolean);
+  // ⑥ 같은 고기(소고기·한돈·닭)는 한 주 반찬에 2개까지 — seed(먼저 고른 단골)도 같이 센다
+  const meatCount = {};
+  // 이름에 고기가 안 나오는 반찬(순한 아기짜장 덮밥소스 = 한돈)도 있어 첫 재료까지 본다
+  const meatOf = item => {
+    const g = banchanPriority(item.name); if (g <= 2) return g;
+    const first = String(item.ingredients || '').split(',')[0].trim();
+    const g2 = banchanPriority(first); return g2 <= 2 ? g2 : null;
+  };
+  seed.forEach(item => {
+    ingredientsOf(item).forEach(ing => { ingredientCount[ing] = (ingredientCount[ing] || 0) + 1; });
+    const g = meatOf(item); if (g !== null) meatCount[g] = (meatCount[g] || 0) + 1;
+  });
 
   for (const item of shuffled) {
     if (picked.length >= count) break;
     const ings = ingredientsOf(item);
     const wouldExceed = ings.some(ing => (ingredientCount[ing] || 0) + 1 > maxPerIngredient);
     if (wouldExceed) continue;
+    const g = meatOf(item);
+    if (g !== null && (meatCount[g] || 0) >= 2) continue;
     picked.push(item);
     ings.forEach(ing => { ingredientCount[ing] = (ingredientCount[ing] || 0) + 1; });
+    if (g !== null) meatCount[g] = (meatCount[g] || 0) + 1;
   }
   // 상한 때문에 못 채웠으면(풀이 작거나 재료가 겹치는 반찬뿐인 경우) 남은 자리는 상한 무시하고 채움
   if (picked.length < count) {
@@ -1278,7 +1295,111 @@ function pickBanchanSet(pool, count = 5, maxPerIngredient = 3) {
   return picked;
 }
 
-function buildYushikMenu(dayIndex, usedThisWeek, prevWeek) {
+// ===== 메뉴 뽑기 규칙 6가지 (2026-12-04 사장님: "제안한거 6개 다 넣어줘 어차피 보고 수정가능하니까") =====
+// 근거: 메뉴_규칙_분석.md — 5~12월 메뉴표 58일 + 판매 기록. 뽑은 뒤 사장님이 얼마든지 고친다.
+//  ① 메뉴 이름에 나오는 '주 채소'는 칸(한우·닭·기타)을 넘어 한 주에 한 번. 바탕 채소는 자유
+//     (전에는 칸마다만 막아서 월 한우 브로콜리 → 화 닭 브로콜리가 나왔다 — 다음 날 겹침 46%)
+//  ② 같은 '주재료|둘째' 조합은 최근 4주 안에 다시 안 씀 — 원래 있던 규칙. 손으로 고친 메뉴는
+//     조합이 잘못 기록되던 것(둘째가 '한우육수')을 comboOf 로 재료에서 다시 읽게 고쳤다
+//  ③ 기타단백질: 생선이나 계란을 주 2번(화 생선·계란, 금 생선), 두부·연두부는 한 주 하나만
+//  ④ 잘 안 쓰던 채소를 한 주 하나 — 화 또는 목의 한우 칸
+//  ⑤ 월요일(주문이 가장 많은 날)은 익숙한 조합. 새 재료는 화·목
+//  ⑥ 유아식: 단골 반찬 2 + 새 반찬 3, 같은 고기(소고기·한돈·닭)는 2개까지, 국은 가장 오래 안 쓴 것부터
+const RULE_BASE_VEG = new Set(['당근', '감자', '고구마', '애호박']);
+const RULE_FAMILIAR = {
+  hanwoo:  ['브로콜리', '쥬키니호박', '애호박', '배추', '콜리플라워', '감자', '당근', '무'],
+  chicken: ['고구마', '감자', '브로콜리', '양배추', '단호박', '비트', '당근', '애호박'],
+  p3:      ['렌틸콩', '오트밀', '계란노른자', '아기치즈', '병아리콩', '연두부', '가자미'],
+};
+const RULE_RARE_VEG = ['시금치', '배추', '케일', '만가닥버섯', '콜라비', '적채', '알배추', '적근대', '섬초', '포항초', '세발나물'];
+const RULE_P3_FISH = ['연어', '가자미', '대구살', '새우', '메로생선'];   // 매생이는 해조류라 뺀다
+const RULE_P3_EGG = ['계란노른자'];
+const RULE_P3_FAMILY = [['두부', '연두부']];
+// ① 손님 눈에 같은 채소로 보이는 것끼리 — 하나 나오면 같은 주엔 다른 것도 피한다(근대 다음 날 적근대 같은 것)
+const RULE_VEG_FAMILY = [['근대', '적근대'], ['배추', '알배추', '어린배추'], ['시금치', '섬초', '포항초'], ['양배추', '적채'],
+  ['애호박', '쥬키니호박', '풋호박'], ['새송이버섯', '느타리버섯', '만가닥버섯', '팽이버섯', '송고버섯'], ['로메인', '비타민채소', '청경채']];
+const vegFamily = v => RULE_VEG_FAMILY.find(g => g.includes(v)) || [v];
+// 단골 반찬 — 5~12월에 두 번 이상 나온 것 (이름은 띄어쓰기 무시하고 맞춘다)
+const RULE_BANCHAN_FAV = ['아기궁중떡볶이', '아기잡채', '우엉조림', '소고기덮밥소스', '한돈야채불고기',
+  '소고기두부조림', '모듬콩조림', '순한아기짜장덮밥소스', '한돈숙주볶음', '메추리알장조림', '부드러운오징어실채볶음'];
+const ruleNorm = s => String(s || '').replace(/\s/g, '');
+
+/** 손으로 고친 메뉴도 재료 줄에서 '주재료|둘째' 를 다시 읽는다 (② — mainVeggie 칸은 편집 때 어긋날 수 있다) */
+function comboOf(m) {
+  const SKIP = new Set(['한우', '닭가슴살', '한우육수', '닭육수', '양파', '채소상탕']);
+  const ings = String(m.ingredients || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (m.type === 'hanwoo' || m.type === 'chicken') {
+    const v = ings.filter(x => !SKIP.has(x));
+    return { main: v[0] || m.mainVeggie || '', sub: v[1] || m.subVeggie || '' };
+  }
+  const p = m.mainProtein || ings[0] || '';
+  const v = ings.filter(x => !SKIP.has(x) && x !== p);
+  return { main: p, sub: v[0] || m.subVeggie || '' };
+}
+
+/**
+ * 둘째 채소 마지막 안전장치 — 조합마다 후보가 3~4개뿐이라 다 막히면 pickTiered 가 아무거나 집어
+ * 같은 날 겹침이 생겼다(원래 코드 0.4%, 규칙을 늘리자 1%). 그때만 넓은 목록에서 다시 고른다.
+ */
+const RULE_WIDE_SUBS = ['당근', '감자', '쥬키니호박', '브로콜리', '양배추', '애호박', '무', '배추', '콜리플라워', '시금치', '청경채', '단호박', '고구마'];
+function guardSub(v, usedToday) {
+  if (v !== '양파' && !usedToday.has(v)) return v;
+  return RULE_WIDE_SUBS.find(x => !usedToday.has(x)) || v;
+}
+
+/** 선호 목록(prefer) 안에서 먼저 찾고, 없으면 평소처럼 고른다 */
+function pickPrefer(pool, prefer, hard, soft) {
+  if (prefer && prefer.length) {
+    const p = prefer.filter(x => pool.includes(x) && !hard.includes(x) && !soft.includes(x));
+    if (p.length) return p[Math.floor(Math.random() * p.length)];
+  }
+  return pickTiered(pool, hard, soft);
+}
+
+/** 한 주 이유식 날마다 무엇을 우선할지 (③④⑤). days = 이유식이 나가는 요일 번호(0=월 … 4=금) */
+function planYushikWeek(days) {
+  const plan = {};
+  days.forEach(i => { plan[i] = {}; });
+  if (plan[0]) plan[0] = { main: 'familiar', p3: 'familiar' };            // ⑤ 월요일
+  // ③ 생선·계란 두 번 — 화(계란 또는 생선)·금(생선), 그날이 쉬면 목 → 화 순으로 옮긴다
+  const wants = [[1, 'eggfish'], [4, 'fish']];
+  const spare = [3, 1, 4].filter(i => plan[i] !== undefined);
+  for (const [day, want] of wants) {
+    let d = plan[day] !== undefined && !plan[day].p3 ? day : spare.find(i => !plan[i].p3);
+    if (d !== undefined) plan[d].p3 = want;
+  }
+  // ④ 잘 안 쓰던 채소 한 번 — 화 또는 목 한우 칸 (⑤ 새 재료는 화·목)
+  const rareDay = [1, 3].find(i => plan[i] !== undefined);
+  if (rareDay !== undefined) plan[rareDay].main = 'rare';
+  return plan;
+}
+
+/** ⑥ 유아식 반찬 다섯 — 단골 2 + 새 3 */
+function pickYusikItems(usedNames) {
+  const fav = new Set(RULE_BANCHAN_FAV);
+  const isFav = m => fav.has(ruleNorm(m.name));
+  const favAll = YUSIK_MAIN.filter(isFav);
+  const favFresh = favAll.filter(m => !usedNames.has(m.name));
+  const favPick = shuffle(favFresh.length >= 2 ? favFresh : favAll).slice(0, 2);
+  const restAll = YUSIK_MAIN.filter(m => !isFav(m) && !favPick.includes(m));
+  const restFresh = restAll.filter(m => !usedNames.has(m.name));
+  const rest = pickBanchanSet(restFresh.length >= 3 ? restFresh : restAll, 3, 3, favPick);
+  const items = [...favPick, ...rest];
+  return items.length >= 5 ? items : pickBanchanSet(YUSIK_MAIN, 5);
+}
+
+/** ⑥ 국 — 최근 저장 주차에서 가장 오래 안 쓴(안 쓴 것 먼저) 국. 같으면 목록 순서 */
+function pickYusikSoup(hist) {
+  const last = new Map();
+  (hist && hist.yusik || []).forEach((w, wi) => (w.schedule || []).forEach(d => {
+    if (d && d.type === 'yusik' && d.soup && d.soup.name) last.set(ruleNorm(d.soup.name), wi);
+  }));
+  const ranked = YUSIK_SOUP.map((s, i) => ({ s, i, at: last.has(ruleNorm(s.name)) ? last.get(ruleNorm(s.name)) : -1 }))
+    .sort((a, b) => a.at - b.at || a.i - b.i);
+  return ranked.length ? ranked[0].s : shuffle(YUSIK_SOUP)[0];
+}
+
+function buildYushikMenu(dayIndex, usedThisWeek, prevWeek, plan = {}) {
   // prevWeek.hanwoo/chicken/p3 = ["주재료|서브", ...] 형태의 4주 사용 콤보
 
   function usedSubsFor(comboList, main) {
@@ -1290,10 +1411,15 @@ function buildYushikMenu(dayIndex, usedThisWeek, prevWeek) {
   // 아예 비교를 안 해서(예: 한우 요리의 메인이 '당근', 닭 요리의 메인도 독립적으로 '당근'이
   // 뽑힐 수 있었음), 하루 메뉴에 같은 채소가 중복되는 사례가 실제로 있었음.
   const usedToday = new Set();
+  // ① 칸을 넘어 이번 주에 이미 이름에 나온 주 채소(바탕 채소 빼고) — 되면 피한다
+  const weekMains = weekSubs(usedThisWeek, 'mainAll');
+  const avoidMain = () => weekMains.filter(v => !RULE_BASE_VEG.has(v)).flatMap(vegFamily);
 
   // 한우 — 이번 주 내 주재료 중복 방지(주간 겹침) + 당일 중복 방지, 서브는 4주 콤보 기준
-  const hwMain = pickExcluding(HANWOO_MAIN_POOL, [...usedThisWeek.hanwoo, ...usedToday]);
+  const hwPrefer = plan.main === 'familiar' ? RULE_FAMILIAR.hanwoo : plan.main === 'rare' ? RULE_RARE_VEG : null;
+  const hwMain = pickPrefer(HANWOO_MAIN_POOL, hwPrefer, [...usedThisWeek.hanwoo, ...usedToday], avoidMain());
   usedThisWeek.hanwoo.push(hwMain);
+  weekMains.push(hwMain);
   usedToday.add(hwMain);
   const hwSubs = PAIRINGS.hanwoo[hwMain] || ['당근','쥬키니호박','감자'];
   const hwUsedSubs = usedSubsFor(prevWeek.hanwoo, hwMain);
@@ -1301,30 +1427,39 @@ function buildYushikMenu(dayIndex, usedThisWeek, prevWeek) {
   // 금요일 닭 감자가 그래서 나왔다. 주재료가 다르면 prevWeek 콤보 조건도 안 걸리고,
   // usedToday 는 하루마다 비워지니 서로를 전혀 모르는 상태였다.
   const hwWeek = weekSubs(usedThisWeek, 'hanwoo');
-  const hwSub = pickTiered(hwSubs, ['양파', ...hwUsedSubs, ...usedToday], hwWeek);
+  const hwSub = guardSub(pickTiered(hwSubs, ['양파', ...hwUsedSubs, ...usedToday], hwWeek), usedToday);
   hwWeek.push(hwSub);
   usedToday.add(hwSub);
 
   // 닭 — 이번 주 주재료 중복 방지 + 당일 중복 방지(한우 메인·서브 포함), 서브는 4주 콤보 기준
-  const ckMain = pickExcluding(CHICKEN_MAIN_POOL, [...usedThisWeek.chicken, ...usedToday]);
+  const ckMain = pickPrefer(CHICKEN_MAIN_POOL, plan.main === 'familiar' ? RULE_FAMILIAR.chicken : null,
+    [...usedThisWeek.chicken, ...usedToday], avoidMain());
   usedThisWeek.chicken.push(ckMain);
+  weekMains.push(ckMain);
   usedToday.add(ckMain);
   const ckSubs = PAIRINGS.chicken[ckMain] || ['당근','감자','쥬키니호박'];
   const ckUsedSubs = usedSubsFor(prevWeek.chicken, ckMain);
   const ckWeek = weekSubs(usedThisWeek, 'chicken');
-  const ckSub = pickTiered(ckSubs, ['양파', ...ckUsedSubs, ...usedToday], ckWeek);
+  const ckSub = guardSub(pickTiered(ckSubs, ['양파', ...ckUsedSubs, ...usedToday], ckWeek), usedToday);
   ckWeek.push(ckSub);
   usedToday.add(ckSub);
 
   // 기타단백질 — 이번 주 주재료 중복 방지 + 당일 중복 방지(한우·닭 메인·서브 전부), 서브는 4주 콤보 기준
-  const p3Main = pickExcluding(P3_POOL, [...usedThisWeek.p3, ...usedToday]);
+  // ③ 두부·연두부는 한 집안 — 하나 나왔으면 다른 하나도 이번 주엔 안 쓴다
+  const p3Family = usedThisWeek.p3.flatMap(x => (RULE_P3_FAMILY.find(g => g.includes(x)) || [x]));
+  const p3Prefer = plan.p3 === 'eggfish' ? [...RULE_P3_EGG, ...RULE_P3_FISH]
+                 : plan.p3 === 'fish' ? RULE_P3_FISH
+                 : plan.p3 === 'familiar' ? RULE_FAMILIAR.p3 : null;
+  const p3Main = pickPrefer(P3_POOL, p3Prefer, [...p3Family, ...usedToday], []);
   usedThisWeek.p3.push(p3Main);
   usedToday.add(p3Main);
   const p3Subs = PAIRINGS.protein3[p3Main] || ['쥬키니호박','감자','브로콜리'];
   const p3UsedSubs = usedSubsFor(prevWeek.p3, p3Main);
   const p3Week = weekSubs(usedThisWeek, 'p3');
-  const p3Sub = pickTiered(p3Subs, ['양파', ...p3UsedSubs, ...usedToday], p3Week);
+  // 기타단백질은 둘째 채소가 이름에 나온다(렌틸콩 당근죽) — ① 주 채소 규칙도 같이
+  const p3Sub = guardSub(pickTiered(p3Subs, ['양파', ...p3UsedSubs, ...usedToday], [...p3Week, ...avoidMain()]), usedToday);
   p3Week.push(p3Sub);
+  weekMains.push(p3Sub);
   usedToday.add(p3Sub);
   // 기타단백질 요리는 한우/닭과 달리 주재료(p3Main)가 채소가 아니라서 베이스 채소를 하나
   // 고정으로 더 넣어왔는데, 그게 무조건 '당근'으로 하드코딩돼 있어서 p3Sub가 하필 당근으로
@@ -1635,8 +1770,11 @@ async function generateMenu() {
   const availableYusik = YUSIK_MAIN.filter(m => !usedYusikNames.has(m.name));
   const yusikPool = availableYusik.length >= 5 ? availableYusik : YUSIK_MAIN;
 
-  const banchan5 = pickBanchanSet(yusikPool, 5);
-  const shuffledSoup = shuffle(YUSIK_SOUP);
+  // ⑥ 단골 2 + 새 3, 국은 가장 오래 안 쓴 것 (yusikPool 은 예전 방식 — 아래가 대신한다)
+  void yusikPool;
+  const banchan5 = pickYusikItems(usedYusikNames);
+  const soupHist = await loadHistory();
+  const shuffledSoup = [pickYusikSoup(soupHist)];
 
   const dayNames = ['월','화','수','목','금'];
   const days = [];
@@ -1644,6 +1782,9 @@ async function generateMenu() {
   const FIXED_HOLIDAYS = new Set(['01-01','03-01','05-01','05-05','06-06','08-15','10-03','10-09','12-25']);
   const isHoliday = d => FIXED_HOLIDAYS.has(`${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`);
   let yusikAssigned = false;
+  // ③④⑤ 이유식이 나가는 날(공휴일·수요일 빼고)마다 우선할 것
+  const yushikDays = [0, 1, 3, 4].filter(i => { const dd = new Date(monday); dd.setDate(monday.getDate() + i); return !isHoliday(dd); });
+  const weekPlan = planYushikWeek(yushikDays);
 
   for (let i = 0; i < 5; i++) {
     const date = new Date(monday);
@@ -1657,7 +1798,7 @@ async function generateMenu() {
       const soup = shuffledSoup[0];
       days.push({ type: 'yusik', date, dayName: dayNames[i], items, soup });
     } else {
-      const menus = buildYushikMenu(i, usedThisWeek, prevWeek);
+      const menus = buildYushikMenu(i, usedThisWeek, prevWeek, weekPlan[i] || {});
       days.push({ type: 'yushik', date, dayName: dayNames[i], menus });
     }
   }
@@ -2585,21 +2726,25 @@ async function regenDay(di) {
         // 주간 중복 방지가 '전체 생성'에서만 듣고 '하루 재생성'에서는 빠진다.
         const key = m.type === 'hanwoo' ? 'hanwoo' : m.type === 'chicken' ? 'chicken' : m.mainProtein ? 'p3' : null;
         if (!key) return;
-        usedThisWeek[key].push(key === 'p3' ? m.mainProtein : m.mainVeggie);
-        if (m.subVeggie) weekSubs(usedThisWeek, key).push(m.subVeggie);
+        const cb = comboOf(m);   // 손으로 고친 메뉴도 재료 줄에서 읽는다
+        usedThisWeek[key].push(cb.main);
+        if (cb.sub) weekSubs(usedThisWeek, key).push(cb.sub);
+        // ① 이름에 나온 주 채소(한우·닭은 주재료, 기타는 둘째)
+        weekSubs(usedThisWeek, 'mainAll').push(key === 'p3' ? cb.sub : cb.main);
       });
     }
   });
 
   currentMenu[di].removed = false;
   if (day.type === 'yushik') {
-    currentMenu[di].menus = buildYushikMenu(di, usedThisWeek, prevWeek);
+    const dow = (new Date(day.date).getDay() + 6) % 7;   // 0=월
+    const live = currentMenu.map((d, i) => ({ d, i })).filter(x => x.d.type === 'yushik' && (!x.d.removed || x.i === di))
+      .map(x => (new Date(x.d.date).getDay() + 6) % 7);
+    currentMenu[di].menus = buildYushikMenu(di, usedThisWeek, prevWeek, planYushikWeek(live)[dow] || {});
   } else {
     const usedYusikNames = await getUsedYusikNames();
-    const available = YUSIK_MAIN.filter(m => !usedYusikNames.has(m.name));
-    const pool = available.length >= 5 ? available : YUSIK_MAIN;
-    currentMenu[di].items = pickBanchanSet(pool, 5);
-    currentMenu[di].soup = shuffle(YUSIK_SOUP)[0];
+    currentMenu[di].items = pickYusikItems(usedYusikNames);
+    currentMenu[di].soup = pickYusikSoup(await loadHistory());
   }
   refreshHistEditCard(di);
   showToast('✅ 메뉴가 생성되었어요');
