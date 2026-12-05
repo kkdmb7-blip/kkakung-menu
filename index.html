@@ -1048,14 +1048,19 @@ async function loadHistory() {
 }
 
 // 한 주 단위 upsert. 단일 row로 저장 → 다른 주 데이터 영향 없음.
-async function saveWeek(weekKey, yusikMenus, veggie, schedule) {
+// confirmed — 주문앱 손님 화면의 '확정' 표시 (2026-12-05 사장님: "확정신호는 메뉴앱에서 수정후 저장").
+//   처음 저장한 주 = 초안(false): 손님 화면엔 월요일만 보이고 화~금은 '메뉴 준비 중'.
+//   이미 저장된 주를 다시 저장 = 확정(true). 주문앱 baby-food-order/lib/menuConfirm.ts 가 읽는다.
+//   undefined 면 칸을 안 쓴다(예전 저장 = 확정으로 본다).
+async function saveWeek(weekKey, yusikMenus, veggie, schedule, confirmed) {
   if (!weekKey || !/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) {
     alert('저장 실패: weekKey 형식 오류 (' + weekKey + ')');
     return false;
   }
   const body = {
     id: weekKey,
-    yusik: { menus: yusikMenus || [], schedule: schedule || null },
+    yusik: { menus: yusikMenus || [], schedule: schedule || null,
+             ...(typeof confirmed === 'boolean' ? { confirmed, confirmed_at: confirmed ? new Date().toISOString() : null } : {}) },
     yushik_veggie: {
       hanwoo: (veggie && veggie.hanwoo) || [],
       chicken: (veggie && veggie.chicken) || [],
@@ -1144,7 +1149,7 @@ function sortBanchanItems(items) {
     .sort((a, b) => a.p - b.p || a.i - b.i).map(x => x.it);
 }
 
-async function recordThisWeek(weekKey, menuData) {
+async function recordThisWeek(weekKey, menuData, confirmed) {
   const yusikMenus = [];
   menuData.forEach(day => {
     if (day.type === 'yusik') {
@@ -1180,7 +1185,7 @@ async function recordThisWeek(weekKey, menuData) {
     })) : null
   }));
   // 단일 주차 row upsert — 다른 주 데이터에 영향 없음
-  const ok = await saveWeek(weekKey, yusikMenus, { hanwoo: usedHanwoo, chicken: usedChicken, p3: usedP3 }, schedule);
+  const ok = await saveWeek(weekKey, yusikMenus, { hanwoo: usedHanwoo, chicken: usedChicken, p3: usedP3 }, schedule, confirmed);
   // 캐시 갱신 (다음 loadHistory 호출 시 최신 반영 위해)
   if (ok) {
     try {
@@ -3959,18 +3964,20 @@ async function saveMenu() {
     }
   }
 
+  // 처음 저장 = 초안, 다시 저장 = 확정 (saveWeek 설명 참고)
   const alreadySaved = await isWeekSaved(weekKey);
   if (alreadySaved) {
-    if (!confirm(`이미 저장된 주차예요.\n다시 저장하면 기존 기록이 바뀝니다.\n\n저장할까요?`)) return;
+    if (!confirm(`이미 저장된 주차예요.\n다시 저장하면 기존 기록이 바뀌고,\n주문앱 손님 화면에 이 주 메뉴가 '확정'으로 다 보여요.\n\n저장할까요?`)) return;
   }
 
   showToast('⏳ 저장 중...');
-  await recordThisWeek(weekKey, currentMenu);
+  await recordThisWeek(weekKey, currentMenu, alreadySaved);
   _isDirty = false;
   persistCurrent();
-  document.getElementById('bottomInfo').textContent =
-    `✅ ${weekKey} 저장 완료`;
-  showToast('💾 저장됐어요!');
+  document.getElementById('bottomInfo').textContent = alreadySaved
+    ? `✅ ${weekKey} 저장 완료 · 확정 (손님 화면에 다 보여요)`
+    : `✅ ${weekKey} 초안 저장 · 손님 화면엔 월요일만, 화~금은 '준비 중' — 고친 뒤 다시 저장하면 확정`;
+  showToast(alreadySaved ? '💾 저장됐어요 · 확정' : '💾 초안으로 저장됐어요');
 }
 
 // 해당 주차가 이미 서버에 저장됐는지 확인
