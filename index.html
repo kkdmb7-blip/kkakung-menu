@@ -542,7 +542,8 @@ header { background: rgba(255,255,255,.92); backdrop-filter: saturate(1.4) blur(
       <span class="bb-sep"></span>
       <button class="tbtn t-reload" onclick="resetToSaved()" title="서버에 저장된 이번 주 메뉴로 되돌립니다"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.3L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.5 4.3l1.5-1.8"/><path d="M20 20v-4.5h-4.5"/></svg>서버 새로고침</button>
     </div>
-    <button class="btn btn-secondary btn-save" onclick="saveMenu()"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h11l3.5 3.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M8 3.5v5h7v-5M8 20.5v-6h8v6"/></svg>이번 주 저장</button>
+    <button class="btn btn-secondary btn-save" onclick="saveMenu('save')"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h11l3.5 3.5v12a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5z"/><path d="M8 3.5v5h7v-5M8 20.5v-6h8v6"/></svg>저장</button>
+    <button class="btn btn-primary btn-save" id="finalBtn" onclick="saveMenu('final')">최종 확정</button>
   </div>
 </div>
 
@@ -1050,7 +1051,7 @@ async function loadHistory() {
 // 한 주 단위 upsert. 단일 row로 저장 → 다른 주 데이터 영향 없음.
 // confirmed — 주문앱 손님 화면의 '확정' 표시 (2026-12-05 사장님: "확정신호는 메뉴앱에서 수정후 저장").
 //   처음 저장한 주 = 초안(false): 손님 화면엔 월요일만 보이고 화~금은 '메뉴 준비 중'.
-//   이미 저장된 주를 다시 저장 = 확정(true). 주문앱 baby-food-order/lib/menuConfirm.ts 가 읽는다.
+//   (12-06부터) [저장]은 확정 여부 유지, [최종 확정]만 true. 주문앱 baby-food-order/lib/menuConfirm.ts 가 읽는다.
 //   undefined 면 칸을 안 쓴다(예전 저장 = 확정으로 본다).
 async function saveWeek(weekKey, yusikMenus, veggie, schedule, confirmed) {
   if (!weekKey || !/^\d{4}-\d{2}-\d{2}$/.test(weekKey)) {
@@ -1670,6 +1671,7 @@ async function selectWeekBtn(weekKey) {
     const rows = await res.json();
     const sched = rows[0]?.yusik?.schedule;
     const dbAt = rows[0]?.updated_at || null;
+    _weekState[weekKey] = _stateOf(rows[0]);
     // 이 폰에 적힌 그 주 편집이 지금 서버 판 위에서 한 것이면 그걸 쓴다 (나갔다 와도 그대로)
     let keepLocal = !!(wkLocal && wkLocal.menu && wkLocal.menu.length && wkLocal.known && _sameAt(wkLocal.base, dbAt));
     // 이번 고침 전 판에서 하던 편집 — 주별 기록이 아직 없고, 폰에 적힌 게 서버 저장보다 나중이면 그걸 살린다(한 번만 쓰이는 길)
@@ -1711,6 +1713,7 @@ async function selectWeekBtn(weekKey) {
   }
   _weekLoading = false;
   if (currentMenu) persistCurrent();
+  refreshFinalBtn();
   window._histCompareActive = false;
   renderCurrentInHistory();
 }
@@ -1850,6 +1853,24 @@ const DRAFT_KEY = 'kkakung_modal_draft';
   다른 폰에서 그 사이 저장했으면 서버 판을 쓴다(남의 저장을 덮지 않게).
 */
 const _dbBase = {};          // 주 → 서버 updated_at (이 폰이 마지막으로 본 판)
+/* 저장 / 최종 확정 나눔 (2026-12-06 사장님: "저장할 수 있게 하고 최종 확정 버튼을 같이 만드는 건 어때")
+   [저장]      몇 번이든. 확정 전 주는 초안 그대로(손님 화면 화~금 '준비 중'), 이미 확정된 주는 확정 그대로.
+   [최종 확정]  손님 화면에 화~금 메뉴가 다 보인다. 확정된 주는 단추가 '✓ 확정됨'.
+   주 상태: none(서버에 없음) · draft(confirmed=false) · final(true 또는 칸 없음 — 12-05 전 주) */
+const _weekState = {};
+function _stateOf(row) {
+  if (!row || !row.yusik || !row.yusik.schedule) return 'none';
+  return row.yusik.confirmed === false ? 'draft' : 'final';
+}
+function refreshFinalBtn() {
+  const b = document.getElementById('finalBtn');
+  if (!b) return;
+  const st = _weekState[document.getElementById('weekStart').value];
+  const done = st === 'final';
+  b.textContent = done ? '✓ 확정됨' : '최종 확정';
+  b.style.opacity = done ? '.55' : '';
+  b.title = done ? '이 주는 확정돼 손님 화면에 다 보여요. 고친 건 [저장]만 누르면 바로 반영돼요' : '손님 화면에 화~금 메뉴가 다 보이게 확정해요';
+}
 let _weekLoading = false;    // 주를 바꾸는 중엔 적지 않는다(앞 주 메뉴가 새 주 이름으로 적히지 않게)
 const WEEK_STORE = wk => 'kkakung_week_' + wk;
 function _sameAt(a, b) {
@@ -3977,9 +3998,15 @@ function escapeDup(s) {
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-async function saveMenu() {
+async function saveMenu(mode) {
+  mode = mode === 'final' ? 'final' : 'save';
   if (!currentMenu) { showToast('⚠️ 먼저 메뉴를 생성해주세요'); return; }
   const weekKey = document.getElementById('weekStart').value;
+  // 지금 서버 상태를 다시 본다(다른 폰에서 확정했을 수 있다)
+  const state = await getWeekState(weekKey);
+  if (state === null) { showToast('⚠️ 서버 확인이 안 돼요. 잠시 뒤 다시 눌러 주세요'); return; }
+  _weekState[weekKey] = state; refreshFinalBtn();
+  if (mode === 'final' && state === 'final') { showToast('이미 확정된 주예요 — 고친 건 [저장]만 누르면 바로 반영돼요'); return; }
 
 
   // 처음 보는 재료부터 확인한다. 미등록 재료는 중량이 0이라 단백질 %가 실제보다 낮게
@@ -4019,20 +4046,36 @@ async function saveMenu() {
     }
   }
 
-  // 처음 저장 = 초안, 다시 저장 = 확정 (saveWeek 설명 참고)
-  const alreadySaved = await isWeekSaved(weekKey);
-  if (alreadySaved) {
-    if (!confirm(`이미 저장된 주차예요.\n다시 저장하면 기존 기록이 바뀌고,\n주문앱 손님 화면에 이 주 메뉴가 '확정'으로 다 보여요.\n\n저장할까요?`)) return;
+  // [저장] 은 확정 여부를 그대로 둔다, [최종 확정] 만 확정으로 바꾼다
+  if (mode === 'final') {
+    if (!confirm(`최종 확정할까요?\n\n주문앱 손님 화면에 이 주 화~금 메뉴가 다 보여요.\n(확정 뒤에도 고치고 [저장]하면 바로 반영돼요)`)) return;
+  } else if (state === 'final') {
+    if (!confirm(`이미 확정된 주예요.\n저장하면 손님 화면 메뉴도 바로 바뀌어요.\n\n저장할까요?`)) return;
   }
+  const confirmed = mode === 'final' || state === 'final';
 
   showToast('⏳ 저장 중...');
-  await recordThisWeek(weekKey, currentMenu, alreadySaved);
+  await recordThisWeek(weekKey, currentMenu, confirmed);
+  const after = await getWeekState(weekKey);
+  if (after) _weekState[weekKey] = after;
+  refreshFinalBtn();
   _isDirty = false;
   persistCurrent();
-  document.getElementById('bottomInfo').textContent = alreadySaved
-    ? `✅ ${weekKey} 저장 완료 · 확정 (손님 화면에 다 보여요)`
-    : `✅ ${weekKey} 초안 저장 · 손님 화면엔 월요일만, 화~금은 '준비 중' — 고친 뒤 다시 저장하면 확정`;
-  showToast(alreadySaved ? '💾 저장됐어요 · 확정' : '💾 초안으로 저장됐어요');
+  document.getElementById('bottomInfo').textContent = confirmed
+    ? `✅ ${weekKey} 저장 · 확정 (손님 화면에 다 보여요)`
+    : `✅ ${weekKey} 저장 · 아직 초안 (손님 화면엔 월요일만, 화~금은 '준비 중') — 다 고치면 [최종 확정]`;
+  showToast(mode === 'final' ? '✅ 최종 확정됐어요' : confirmed ? '💾 저장됐어요 · 확정된 주' : '💾 저장됐어요 · 아직 초안');
+}
+
+// 서버의 그 주 상태 — 'none' | 'draft' | 'final', 확인 실패면 null
+async function getWeekState(weekKey) {
+  if (!weekKey) return null;
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${weekKey}&select=yusik`, { headers: SB_HEADERS });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return _stateOf(rows[0]);
+  } catch (e) { return null; }
 }
 
 // 해당 주차가 이미 서버에 저장됐는지 확인
