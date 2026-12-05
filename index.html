@@ -1073,6 +1073,7 @@ async function saveWeek(weekKey, yusikMenus, veggie, schedule, confirmed) {
     alert('저장 실패: ' + r.error);
     return false;
   }
+  _dbBase[weekKey] = body.updated_at;   // 이 폰의 편집 기준점 = 방금 저장한 판
   // 성공 → 4주 초과 row 정리
   cleanupOldWeeks();
   return true;
@@ -1650,6 +1651,8 @@ async function startCompare() {
 }
 
 async function selectWeekBtn(weekKey) {
+  persistCurrent();          // 보던 주를 먼저 적어 둔다
+  _weekLoading = true;
   document.getElementById('weekStart').value = weekKey;
   localStorage.setItem('kkakung_last_week', weekKey);
   updateWeekDates();
@@ -1659,14 +1662,24 @@ async function selectWeekBtn(weekKey) {
   const localSaved = JSON.parse(localStorage.getItem(CUR_KEY) || '{}');
   const localMatchesWeek = localSaved.weekStart === weekKey && localSaved.menu?.length;
 
+  let wkLocal = null;
+  try { wkLocal = JSON.parse(localStorage.getItem(WEEK_STORE(weekKey)) || 'null'); } catch (e) {}
   try {
-    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${weekKey}&select=yusik`, { headers: SB_HEADERS });
+    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${weekKey}&select=yusik,updated_at`, { headers: SB_HEADERS });
+    if (!res.ok) throw new Error('read ' + res.status);
     const rows = await res.json();
     const sched = rows[0]?.yusik?.schedule;
+    const dbAt = rows[0]?.updated_at || null;
+    // 이 폰에 적힌 그 주 편집이 지금 서버 판 위에서 한 것이면 그걸 쓴다 (나갔다 와도 그대로)
+    const keepLocal = !!(wkLocal && wkLocal.menu && wkLocal.menu.length && wkLocal.known && _sameAt(wkLocal.base, dbAt));
+    _dbBase[weekKey] = dbAt;
     // 실제 편집 중(isDirty)인 경우에만 localStorage 우선
     if (_isDirty && localMatchesWeek) {
       localSaved.menu.forEach(d => { d.date = new Date(d.date); });
       currentMenu = localSaved.menu;
+    } else if (keepLocal) {
+      wkLocal.menu.forEach(d => { d.date = new Date(d.date); });
+      currentMenu = wkLocal.menu;
     } else if (sched && sched.length) {
       currentMenu = sched.map(d => {
         const date = new Date(d.date);
@@ -1675,7 +1688,6 @@ async function selectWeekBtn(weekKey) {
         if (d.type === 'yusik') return { ...base, items: d.items || [], soup: d.soup || {name:'',ingredients:''} };
         return { ...base, menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
       });
-      persistCurrent();
     } else if (localMatchesWeek) {
       localSaved.menu.forEach(d => { d.date = new Date(d.date); });
       currentMenu = localSaved.menu;
@@ -1683,12 +1695,17 @@ async function selectWeekBtn(weekKey) {
       currentMenu = null;
     }
   } catch(e) {
-    // 네트워크 오류 시 localStorage 폴백
-    if (localMatchesWeek) {
+    // 네트워크 오류 시 localStorage 폴백 — 그 주를 따로 적어 둔 게 있으면 그것부터
+    if (wkLocal && wkLocal.menu && wkLocal.menu.length) {
+      wkLocal.menu.forEach(d => { d.date = new Date(d.date); });
+      currentMenu = wkLocal.menu;
+    } else if (localMatchesWeek) {
       localSaved.menu.forEach(d => { d.date = new Date(d.date); });
       currentMenu = localSaved.menu;
     } else { currentMenu = null; }
   }
+  _weekLoading = false;
+  if (currentMenu) persistCurrent();
   window._histCompareActive = false;
   renderCurrentInHistory();
 }
@@ -1817,10 +1834,41 @@ async function generateMenu() {
 const CUR_KEY = 'kkakung_current_menu';
 const DRAFT_KEY = 'kkakung_modal_draft';
 
+/*
+  저장 안 한 편집 지키기 (2026-12-06 사장님: "원래 나갔다 들어오면 그대로 작성하던 게 남아 있었는데
+  지금은 아닌가 봐 — 윤은채 휴대폰에서")
+  앱을 나갔다 오면 폰이 페이지를 새로 여는데, 그때 '편집 중' 표시(_isDirty)가 메모리에서 사라져
+  서버에 저장된 판을 불러와 덮어썼다. 전에는 주를 처음 짤 때 서버에 그 주가 없어서 안 보였는데,
+  12-05부터 '초안 저장 → 고쳐서 다시 저장(확정)'으로 바뀌어 고치는 동안 늘 서버 판이 있다.
+  이제 주마다 폰에 따로 적어 두고, 그 편집이 '서버의 어느 판 위에서' 한 것인지(updated_at)를 같이 적는다.
+  다시 열 때 서버 판이 그대로면 폰에 적힌 것(=편집 중이던 것)을 쓴다.
+  다른 폰에서 그 사이 저장했으면 서버 판을 쓴다(남의 저장을 덮지 않게).
+*/
+const _dbBase = {};          // 주 → 서버 updated_at (이 폰이 마지막으로 본 판)
+let _weekLoading = false;    // 주를 바꾸는 중엔 적지 않는다(앞 주 메뉴가 새 주 이름으로 적히지 않게)
+const WEEK_STORE = wk => 'kkakung_week_' + wk;
+function _sameAt(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return Date.parse(a) === Date.parse(b);
+}
 function persistCurrent() {
-  if (!currentMenu) return;
+  if (!currentMenu || _weekLoading) return;
   const weekStart = document.getElementById('weekStart').value;
   localStorage.setItem(CUR_KEY, JSON.stringify({ weekStart, menu: currentMenu, ts: Date.now() }));
+  try {
+    let prev = null;
+    try { prev = JSON.parse(localStorage.getItem(WEEK_STORE(weekStart)) || 'null'); } catch (e) {}
+    const known = (weekStart in _dbBase) || !!(prev && prev.known);
+    const base = (weekStart in _dbBase) ? _dbBase[weekStart] : (prev ? prev.base : null);
+    localStorage.setItem(WEEK_STORE(weekStart), JSON.stringify({ menu: currentMenu, ts: Date.now(), base: base || null, known }));
+    // 6주 넘은 주는 지운다
+    const cut = new Date(Date.now() - 42 * 86400000).toISOString().slice(0, 10);
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('kkakung_week_') && k.slice(13) < cut) localStorage.removeItem(k);
+    }
+  } catch (e) {}
 }
 
 // 원산지 입력 등 잦은 oninput 이벤트용 디바운스 저장
@@ -1906,10 +1954,12 @@ async function resetToSaved() {
   const weekKey = document.getElementById('weekStart').value;
   if (!weekKey) { showToast('⚠️ 날짜를 먼저 선택해주세요'); return; }
   try {
-    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${weekKey}&select=yusik`, { headers: SB_HEADERS });
+    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${weekKey}&select=yusik,updated_at`, { headers: SB_HEADERS });
     if (!res.ok) throw new Error();
     const rows = await res.json();
     const sched = rows[0]?.yusik?.schedule;
+    _dbBase[weekKey] = rows[0]?.updated_at || null;
+    try { localStorage.removeItem(WEEK_STORE(weekKey)); } catch (e) {}   // 되돌리기 = 폰의 편집을 버린다
     if (!sched || !sched.length) {
       // DB 저장 없으면 로컬 초기화만
       localStorage.removeItem(CUR_KEY);
