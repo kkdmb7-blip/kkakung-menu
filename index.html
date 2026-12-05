@@ -1671,7 +1671,12 @@ async function selectWeekBtn(weekKey) {
     const sched = rows[0]?.yusik?.schedule;
     const dbAt = rows[0]?.updated_at || null;
     // 이 폰에 적힌 그 주 편집이 지금 서버 판 위에서 한 것이면 그걸 쓴다 (나갔다 와도 그대로)
-    const keepLocal = !!(wkLocal && wkLocal.menu && wkLocal.menu.length && wkLocal.known && _sameAt(wkLocal.base, dbAt));
+    let keepLocal = !!(wkLocal && wkLocal.menu && wkLocal.menu.length && wkLocal.known && _sameAt(wkLocal.base, dbAt));
+    // 이번 고침 전 판에서 하던 편집 — 주별 기록이 아직 없고, 폰에 적힌 게 서버 저장보다 나중이면 그걸 살린다(한 번만 쓰이는 길)
+    if (!keepLocal && !wkLocal && localMatchesWeek && localSaved.ts && (!dbAt || localSaved.ts > Date.parse(dbAt))) {
+      wkLocal = { menu: localSaved.menu };
+      keepLocal = true;
+    }
     _dbBase[weekKey] = dbAt;
     // 실제 편집 중(isDirty)인 경우에만 localStorage 우선
     if (_isDirty && localMatchesWeek) {
