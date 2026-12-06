@@ -1152,6 +1152,8 @@ function sortBanchanItems(items) {
 }
 
 async function recordThisWeek(weekKey, menuData, confirmed) {
+  // 기억한 오타·이름 고침을 저장 전에 입힌다 (화면도 같이 바꾼다)
+  if (typeof applyFixes === 'function' && applyFixes(menuData) && menuData === currentMenu) { try { renderMenu(); } catch (e) {} }
   const yusikMenus = [];
   menuData.forEach(day => {
     if (day.type === 'yusik') {
@@ -1178,6 +1180,7 @@ async function recordThisWeek(weekKey, menuData, confirmed) {
     // 인쇄와 같은 번호 순서로 저장 — 주문앱·손님 화면이 이 순서를 그대로 읽는다
     items: day.type === 'yusik' ? sortBanchanItems(day.items || []).map(it => ({ name: it.name, ingredients: it.ingredients, origin: it.origin || '' })) : null,
     soup: day.type === 'yusik' ? { name: day.soup?.name || '', ingredients: day.soup?.ingredients || '', origin: day.soup?.origin || '' } : null,
+    ...(day.type === 'yushik' && day.origins ? { origins: day.origins } : {}),
     menus: day.type === 'yushik' ? (day.menus || []).map(m => ({
       type: m.type,
       name: m.displayName || m.name,
@@ -1202,6 +1205,7 @@ async function recordThisWeek(weekKey, menuData, confirmed) {
       localStorage.setItem(CACHE_KEY, JSON.stringify(cached));
     } catch(e) {}
   }
+  return ok;
 }
 
 // ===== 메뉴 생성 로직 =====
@@ -1693,7 +1697,7 @@ async function selectWeekBtn(weekKey) {
         const base = { date, dayName: '', type: d.type };
         if (d.removed) return { ...base, removed: true, menus: [] };
         if (d.type === 'yusik') return { ...base, items: d.items || [], soup: d.soup || {name:'',ingredients:''} };
-        return { ...base, menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
+        return { ...base, ...(d.origins ? { origins: d.origins } : {}), menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
       });
     } else if (localMatchesWeek) {
       localSaved.menu.forEach(d => { d.date = new Date(d.date); });
@@ -1765,7 +1769,7 @@ async function copyLastWeek() {
       const base = { date, dayName: '', type: d.type };
       if (d.removed) return { ...base, removed: true, menus: [] };
       if (d.type === 'yusik') return { ...base, items: (d.items || []).map(it => ({ ...it })), soup: d.soup ? { ...d.soup } : { name: '', ingredients: '' } };
-      return { ...base, menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
+      return { ...base, ...(d.origins ? { origins: d.origins } : {}), menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
     });
     _isDirty = true;
     renderMenu();
@@ -2000,7 +2004,7 @@ async function resetToSaved() {
       const base = { date, dayName: '', type: d.type };
       if (d.removed) return { ...base, removed: true, menus: [] };
       if (d.type === 'yusik') return { ...base, items: d.items || [], soup: d.soup || {name:'',ingredients:''} };
-      return { ...base, menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
+      return { ...base, ...(d.origins ? { origins: d.origins } : {}), menus: (d.menus || []).map(m => ({ ...m, displayName: m.name })) };
     });
     document.getElementById('weekStart').value = weekKey;
     updateWeekDates();
@@ -4819,7 +4823,7 @@ const HIDEING = ['간장'];
  * 못 보고 모든 재료에 '국내산' 을 붙였다 — 수입 재료가 국내산으로 나가는
  * 잘못된 표기였다. 인쇄물과 이미지가 같은 표를 보도록 밖으로 꺼냈다.
  */
-const FORG_ORIGIN = {'파로':'이탈리아','아보카도':'페루','아마란스':'페루','퀴노아':'페루','단호박':'뉴질랜드','렌틸콩':'캐나다','오트밀':'캐나다','햄프시드':'캐나다','흰강낭콩':'캐나다','테프':'에티오피아','연어':'노르웨이','치아씨드':'멕시코','소고기':'호주','황태':'러시아','대구살':'원양','대구':'원양','메로생선':'원양','메로':'원양','모짜렐라치즈':'이탈리아','병아리콩':'이집트','미소':'일본'};
+const FORG_ORIGIN = {'파로':'이탈리아','파스타':'이탈리아','아보카도':'페루','아마란스':'페루','퀴노아':'페루','단호박':'뉴질랜드','렌틸콩':'캐나다','오트밀':'캐나다','햄프시드':'캐나다','흰강낭콩':'캐나다','테프':'에티오피아','연어':'노르웨이','치아씨드':'멕시코','소고기':'호주','황태':'러시아','대구살':'원양','대구':'원양','메로생선':'원양','메로':'원양','모짜렐라치즈':'이탈리아','병아리콩':'이집트','미소':'일본'};
 // '대구'(=대구살과 다른 이름)는 서버의 영구수정 기록에서 가져왔다.
 // 사장님이 매주 '대구국내산 -> 대구원양' 으로 손수 고쳐 넣고 계셨다.
 // 손으로 고치는 것을 표에 넣는 것이 원래 순서다.
@@ -4863,12 +4867,12 @@ const ORI_MAX = 3;
  */
 const NO_ORIGIN = ['원당'];
 
-function pickOriAll(list) {
+function pickOriAll(list, kind) {
   const res = [], seen = new Set();
   (list || []).forEach(s => {
     if (res.length >= ORI_MAX || seen.has(s) || NO_ORIGIN.includes(s)) return;
     seen.add(s);
-    res.push(s + (FORG_ORIGIN[s] || '국내산'));
+    res.push(s + (typeof oriOf === 'function' ? oriOf(s, kind || 'yusik') : (FORG_ORIGIN[s] || '국내산')));
   });
   return res;
 }
@@ -4903,12 +4907,374 @@ function unifyPrintPayload(p) {
   return JSON.parse(JSON.stringify(p), (k, v) => (typeof v === 'string' ? unifyIngText(v) : v));
 }
 
+/* ===== 사장님 최종 고침 — 인쇄창 '🔒 영구 추가' 가 진짜 데이터를 고친다 (2026-12-06) =====
+   사장님: "최종확정은 윤은채가 1차로 하고 카페 올릴 때 내가 오타나 원산지 한번 더 보거든
+            이때 고친 게 반영이 안 되면 안 돼 … 우리 메뉴가 올라가는 곳 전부에 수정, 다음에도 그렇게"
+
+   전에는 인쇄 칸의 HTML 통째를 열쇠로 '그 칸이 똑같이 다시 나오면 바꿔 끼우기' 만 했다.
+   반찬 재료가 하나만 달라도 칸이 달라져서 안 맞았다 — 파스타 원산지를 고쳐도 다음 주에 또 국내산.
+   그리고 인쇄 그림만 바뀌고 주문앱·상세페이지·스티커·조리표는 그대로였다.
+
+   이제 두 가지를 한다.
+   1) 그 주 메뉴 데이터 자체를 고쳐 저장한다(확정 상태 그대로) → 메뉴를 읽는 곳 전부가 바뀐다.
+   2) 앞으로도 쓸 것을 기억한다 — kkakung_history id='__fix__' 의 yusik
+        ori_yusik   {재료: 원산지}  이유식 원산지줄
+        ori_banchan {재료: 원산지}  유아식 반찬 칸 (새우가 이유식은 국내산, 반찬은 베트남이라 따로)
+        word        {틀린 재료: 바른 재료}   낱말 하나 통째로만 바꾼다
+        name        {틀린 반찬 이름: 바른 이름}
+      주문앱(baby-food-order lib/menuFix.ts)도 원산지 표를 이 행에서 읽는다. */
+let FIX = { ori_yusik: {}, ori_banchan: {}, word: {}, name: {} };
+try { FIX = Object.assign(FIX, JSON.parse(localStorage.getItem('kkakung_fix') || '{}')); } catch (e) {}
+async function loadFix() {
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.__fix__&select=yusik`, { headers: SB_HEADERS });
+    if (!res.ok) throw new Error('read ' + res.status);
+    const rows = await res.json();
+    const y = (rows[0] && rows[0].yusik) || {};
+    FIX = { ori_yusik: y.ori_yusik || {}, ori_banchan: y.ori_banchan || {}, word: y.word || {}, name: y.name || {} };
+    localStorage.setItem('kkakung_fix', JSON.stringify(FIX));
+    return true;
+  } catch (e) { console.error('[fix] 못 읽음', e); return false; }
+}
+loadFix();
+
+function oriOf(s, kind) {
+  const t = kind === 'banchan' ? FIX.ori_banchan : FIX.ori_yusik;
+  return (t && t[s]) || FORG_ORIGIN[s] || '국내산';
+}
+const fixWord = t => (FIX.word && FIX.word[t]) || t;
+function fixIngStr(str) {
+  const parts = String(str || '').split(',').map(s => s.trim()).filter(Boolean);
+  const out = parts.map(p => FIX.word[p] || FIX.word[unifyIngText(p)] || p);
+  return out.join(', ');
+}
+function fixNameStr(n) {
+  const s = String(n || '');
+  if (FIX.name && FIX.name[s]) return FIX.name[s];
+  return s.split(' ').map(w => fixWord(w)).join(' ');
+}
+/** 기억한 고침을 메뉴에 입힌다 — 바뀐 곳 수를 돌려준다. menu 를 바로 고친다(복사본을 넘기면 복사본만). */
+function applyFixes(menu) {
+  let n = 0;
+  const set = (o, k, v) => { if (o && v !== undefined && o[k] !== v) { o[k] = v; n++; } };
+  (menu || []).forEach(day => {
+    if (!day || day.removed) return;
+    if (day.type === 'yushik') {
+      (day.menus || []).forEach(m => {
+        if (m.ingredients) set(m, 'ingredients', fixIngStr(m.ingredients));
+        if (m.displayName) set(m, 'displayName', fixNameStr(m.displayName));
+        if (m.name) set(m, 'name', fixNameStr(m.name));
+      });
+    } else if (day.type === 'yusik') {
+      (day.items || []).forEach(it => {
+        if (it.name) set(it, 'name', fixNameStr(it.name));
+        if (it.ingredients) set(it, 'ingredients', fixIngStr(it.ingredients));
+      });
+      if (day.soup) {
+        if (day.soup.name) set(day.soup, 'name', fixNameStr(day.soup.name));
+        if (day.soup.ingredients) set(day.soup, 'ingredients', fixIngStr(day.soup.ingredients));
+      }
+    }
+  });
+  return n;
+}
+function menuCopy(menu) {
+  return (menu || []).map(d => { const c = JSON.parse(JSON.stringify(d)); c.date = d.date instanceof Date ? new Date(d.date) : new Date(d.date); return c; });
+}
+
+// ── 인쇄 칸 글자 풀기 ──
+function _peText(h) {
+  return String(h || '').replace(/<\/div>/gi, '\n').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/[ \t ]+/g, ' ').trim();
+}
+const _peList = h => _peText(h).replace(/[()（）]/g, ' ').split(/[,\n、]/).map(s => s.trim()).filter(Boolean);
+// 반찬 칸은 재료 div 들 + 맨 끝 원산지 div. 원산지 div 는 color:#666 이 붙어 있다.
+function _splitBanchanCell(h) {
+  const i = String(h || '').lastIndexOf('<div style="color:#666');
+  return i < 0 ? { ing: h, ori: null } : { ing: h.slice(0, i), ori: h.slice(i) };
+}
+// '파스타이탈리아' · '파스타 (이탈리아)' · '파스타-이탈리아' → ['파스타','이탈리아']. 아는 재료 중 가장 긴 것으로 자른다.
+function _parseOriTokens(text, names) {
+  const known = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length);
+  const out = [];
+  _peText(text).split(/[,\n]/).map(s => s.trim()).filter(Boolean).forEach(tok => {
+    const t = tok.replace(/[\s()（）:\-·]/g, '');
+    const nm = known.find(k => t.startsWith(k.replace(/\s/g, '')));
+    if (!nm) return;
+    const ori = t.slice(nm.replace(/\s/g, '').length);
+    if (ori) out.push([nm, ori]);
+  });
+  return out;
+}
+const _normOri = s => _peText(s).replace(/[\s()（）]/g, '');
+// 빠진 것·더한 것 — 개수가 같으면 짝지어 '이게 저걸로 바뀜' 으로 본다(오타 고침)
+function _diffTokens(a, b) {
+  const rem = a.filter(x => !b.includes(x)), add = b.filter(x => !a.includes(x));
+  const pairs = rem.length === add.length ? rem.map((r, i) => [r, add[i]]) : [];
+  return { rem, add, pairs };
+}
+function _replaceTok(str, from, to) {
+  const ps = String(str || '').split(',').map(s => s.trim()).filter(Boolean);
+  let hit = false;
+  const out = ps.map(p => { if (p === from || unifyIngText(p) === from) { hit = true; return to; } return p; });
+  return { s: out.join(', '), hit };
+}
+function _removeTok(str, tok) {
+  return String(str || '').split(',').map(s => s.trim()).filter(Boolean)
+    .filter(p => p !== tok && unifyIngText(p) !== tok).join(', ');
+}
+function _addTok(str, tok) {
+  const ps = String(str || '').split(',').map(s => s.trim()).filter(Boolean);
+  if (ps.includes(tok)) return ps.join(', ');
+  const tail = ps.findIndex(p => ['양파', '채소상탕', '한우육수', '닭육수'].includes(p));
+  if (tail >= 0) ps.splice(tail, 0, tok); else ps.push(tok);
+  return ps.join(', ');
+}
+
+/**
+ * 인쇄창에서 부른다(window.opener). edits = [{f:'bn|날|칸', o:원래HTML, n:지금HTML, ori:[이 칸 재료들]}]
+ * 돌려주는 것: { ok, saved, learned:[글], changed:[글], cosmetic:[data-pe…], error }
+ * cosmetic — 데이터로 못 옮기는 꾸밈 고침(줄바꿈·머리글 등). 인쇄창이 예전처럼 칸 통째로 기억한다.
+ */
+async function applyPrintEdits(week, edits) {
+  const wk = document.getElementById('weekStart').value;
+  if (!currentMenu || wk !== week) return { ok: false, error: '앱이 지금 다른 주(' + wk + ')를 보고 있어요. 앱에서 ' + week + ' 주를 열고 메뉴표를 다시 열어 주세요' };
+  applyFixes(currentMenu);   // 인쇄창은 기억한 고침을 입힌 글자를 보여 줬다 — 같은 글자 위에서 비교한다
+  const days = currentMenu.filter(d => !d.removed);
+  const newFix = JSON.parse(JSON.stringify(FIX));
+  const learned = [], changed = [], cosmetic = [];
+  let dataTouched = false;
+  const learnWord = (a, b) => { if (a && b && a !== b && newFix.word[a] !== b) { newFix.word[a] = b; learned.push(a + ' → ' + b); } };
+  const learnOri = (kind, nm, ori) => {
+    const key = kind === 'banchan' ? 'ori_banchan' : 'ori_yusik';
+    if (oriOf(nm, kind) === ori) return;
+    newFix[key][nm] = ori;
+    learned.push((kind === 'banchan' ? '반찬 ' : '이유식 ') + nm + ' 원산지 ' + ori);
+  };
+
+  for (const e of edits) {
+    const [k, di, ii, ri] = String(e.f || '').split('|');
+    const day = days[Number(di)];
+    if (!day) { cosmetic.push(e.pe); continue; }
+    let did = false;
+    if (k === 'bn' || k === 'sn') {           // 반찬·국 이름
+      const tgt = k === 'sn' ? day.soup : sortBanchanItems(day.items || [])[Number(ii)];
+      const strip = s => _peText(s).replace(/\n+/g, ' ').replace(/^\s*\d+\s*\.\s*/, '').trim();
+      const was = strip(e.o), now = strip(e.n);
+      if (tgt && now && was !== now) {
+        if (tgt.name && newFix.name[tgt.name] !== now) { newFix.name[tgt.name] = now; learned.push(tgt.name + ' → ' + now); }
+        changed.push('이름 ' + (tgt.name || '') + ' → ' + now);
+        tgt.name = now; did = true;
+      }
+    } else if (k === 'bi' || k === 'si') {    // 반찬·국 재료 + 원산지
+      const tgt = k === 'si' ? day.soup : sortBanchanItems(day.items || [])[Number(ii)];
+      if (!tgt) { cosmetic.push(e.pe); continue; }
+      const O = _splitBanchanCell(e.o), N = _splitBanchanCell(e.n);
+      const d = _diffTokens(_peList(O.ing), _peList(N.ing));
+      if (d.pairs.length) d.pairs.forEach(([a, b]) => { tgt.ingredients = _replaceTok(tgt.ingredients, a, b).s; learnWord(a, b); changed.push('재료 ' + a + ' → ' + b); });
+      else if (d.rem.length || d.add.length) {
+        d.rem.forEach(r => { tgt.ingredients = _removeTok(tgt.ingredients, r); changed.push('재료 뺌 ' + r); });
+        d.add.forEach(a => { tgt.ingredients = _addTok(tgt.ingredients, a); changed.push('재료 더함 ' + a); });
+      }
+      if (d.rem.length || d.add.length) did = true;
+      if (N.ori !== null && O.ori !== null && _normOri(N.ori) !== _normOri(O.ori)) {
+        const names = [..._peList(N.ing), ..._peList(O.ing), ...String(tgt.ingredients || '').split(',').map(s => unifyIngText(s.trim()))];
+        _parseOriTokens(N.ori, names).forEach(([nm, ori]) => learnOri('banchan', nm, ori));
+        did = true;
+        // 표로 다시 만든 줄과 사장님 줄이 다르면(넷째 재료를 더 적었다 등) 그 주만 손으로 적은 줄로 남긴다
+        tgt._oriManual = _peText(N.ori).replace(/\n+/g, ' ');
+      }
+    } else if (k === 'yt' || k === 'yi') {    // 이유식 단계 칸 제목·재료 → 그 메뉴 기본 재료를 고친다
+      const m = (day.menus || []).slice().sort((a, b) => ({ hanwoo: 0, chicken: 1 }[a.type] ?? 2) - ({ hanwoo: 0, chicken: 1 }[b.type] ?? 2))[Number(ii)];
+      if (!m) { cosmetic.push(e.pe); continue; }
+      const toks = k === 'yt'
+        ? (h => _peText(h).replace(/\n+/g, ' ').replace(/^\s*\d+\s*\.\s*/, '').replace(/(죽|무른밥|진밥)\s*$/, '').trim().split(/\s+/).filter(Boolean))
+        : _peList;
+      const d = _diffTokens(toks(e.o), toks(e.n));
+      if (d.pairs.length) {
+        d.pairs.forEach(([a, b]) => {
+          const r = _replaceTok(m.ingredients, a, b);
+          m.ingredients = r.s;
+          ['name', 'displayName'].forEach(f => { if (m[f]) m[f] = String(m[f]).split(' ').map(w => w === a ? b : w).join(' '); });
+          learnWord(a, b); changed.push('이유식 ' + a + ' → ' + b); did = true;
+        });
+      } else if (k === 'yi' && (d.rem.length || d.add.length)) {
+        d.rem.forEach(r => { m.ingredients = _removeTok(m.ingredients, r); changed.push('이유식 재료 뺌 ' + r); });
+        d.add.forEach(a => { m.ingredients = _addTok(m.ingredients, a); changed.push('이유식 재료 더함 ' + a); });
+        did = true;
+      }
+    } else if (k === 'yo') {                  // 이유식 원산지줄
+      if (_normOri(e.o) !== _normOri(e.n)) {
+        const names = (day.menus || []).flatMap(m => String(m.ingredients || '').split(',').map(s => unifyIngText(s.trim())));
+        _parseOriTokens(e.n, names).forEach(([nm, ori]) => learnOri('yusik', nm, ori));
+        day._oriManual = _peText(e.n).replace(/\n+/g, ' ');
+        did = true;
+      }
+    }
+    if (did) dataTouched = true; else cosmetic.push(e.pe);
+  }
+
+  // 배운 것 먼저 서버에
+  const fixChanged = JSON.stringify(newFix) !== JSON.stringify(FIX);
+  if (fixChanged) {
+    const r = await serverWrite({ action: 'upsert', row: { id: '__fix__', yusik: newFix, updated_at: new Date().toISOString() } });
+    if (!r.ok) return { ok: false, error: '기억 저장 실패: ' + r.error };
+    FIX = newFix; localStorage.setItem('kkakung_fix', JSON.stringify(FIX));
+  }
+
+  // 손으로 적은 원산지줄: 새 표로 만든 줄과 같으면 지우고(표가 알아서), 다르면 그 주만 남긴다
+  days.forEach(day => {
+    if (day.type === 'yushik' && day._oriManual !== undefined) {
+      const auto = _buildOriYushik(day);
+      day.origins = _normOri(day._oriManual) === _normOri(auto) ? '' : day._oriManual;
+      delete day._oriManual;
+    }
+    if (day.type === 'yusik') [...(day.items || []), day.soup].forEach(it => {
+      if (it && it._oriManual !== undefined) {
+        const auto = _banchanOriLine(it, false);
+        it.origin = _normOri(it._oriManual) === _normOri(auto) ? '' : it._oriManual;
+        delete it._oriManual;
+      }
+    });
+  });
+
+  if (!dataTouched) return { ok: true, saved: false, learned, changed, cosmetic };
+
+  // 다른 기기에서 그 사이 저장했으면 덮어쓰지 않는다
+  try {
+    const res = await fetch(`${SB_URL}/rest/v1/kkakung_history?id=eq.${week}&select=updated_at`, { headers: SB_HEADERS });
+    const rows = await res.json();
+    const dbAt = rows[0] ? rows[0].updated_at : null;
+    if (dbAt && !_sameAt(_dbBase[week], dbAt)) {
+      return { ok: false, learned, changed, cosmetic, error: '그 사이 다른 기기에서 이 주 메뉴가 저장됐어요. 앱에서 이 주를 다시 누른 뒤 메뉴표를 다시 열어 고쳐 주세요 (원산지·오타 기억은 저장됨)' };
+    }
+  } catch (err) { return { ok: false, learned, changed, cosmetic, error: '서버 확인이 안 돼요: ' + err.message }; }
+
+  const state = await getWeekState(week);
+  if (state === null) return { ok: false, learned, changed, cosmetic, error: '서버 확인이 안 돼요' };
+  const ok = await recordThisWeek(week, currentMenu, state === 'final');
+  if (ok === false) return { ok: false, learned, changed, cosmetic, error: '메뉴 저장 실패' };
+  _isDirty = false;
+  persistCurrent();
+  renderMenu();
+  showToast('✅ 메뉴표에서 고친 것 저장됐어요');
+  return { ok: true, saved: true, learned, changed, cosmetic };
+}
+
+// 인쇄 원산지줄을 만드는 규칙 — 인쇄창과 '영구 추가' 되돌려 쓰기가 같이 쓴다.
+const PRINT_TYPE_SFX = {hanwoo:['한우육수','양파','채소상탕'],chicken:['닭육수','양파','채소상탕'],p3:['양파','채소상탕'],protein3:['양파','채소상탕']};
+const PRINT_SFXALL = ['한우육수','닭육수','채소상탕','양파'];
+function printSortI(ingStr, menuName, mtype) {
+  const sfx = PRINT_TYPE_SFX[mtype] || ['양파','채소상탕'];
+  let p = String(ingStr||'').split(',').map(s=>unifyIngText(s.trim())).filter(Boolean).filter(s=>!HIDEING.includes(s));
+  sfx.forEach(s => { if (!p.includes(s)) p.push(s); });
+  const body = p.filter(s => !sfx.includes(s));
+  const nToks = (menuName||'').replace(/\s*(죽|무른밥|진밥).*$/,'').trim().split(/\s+/);
+  const ord = [];
+  nToks.forEach(t => { const f=body.find(b=>b===t||b.startsWith(t)||t.startsWith(b)); if(f&&!ord.includes(f)) ord.push(f); });
+  body.forEach(b => { if (!ord.includes(b)) ord.push(b); });
+  return [...ord, ...sfx];
+}
+const YUSHIK_TYPE_ORD = {hanwoo:0, chicken:1};
+const sortYushikMenus = menus => (menus||[]).slice().sort((a,b)=>(YUSHIK_TYPE_ORD[a.type]??2)-(YUSHIK_TYPE_ORD[b.type]??2));
+function _buildOriYushik(day) {
+  const seen=new Set(), res=[];
+  sortYushikMenus(day.menus).forEach(m => {
+    const ord = printSortI(m.ingredients||'', m.displayName||m.name||'', m.type);
+    pickOriAll(ord.filter(s=>!PRINT_SFXALL.includes(s)), 'yusik').forEach(s => { if (!seen.has(s)) { seen.add(s); res.push(s); } });
+  });
+  return res.join(', ');
+}
+/** 반찬·국 칸 원산지줄 — 손으로 적은 것(it.origin)이 있으면 그것, 없으면 표로 */
+function _banchanOriLine(it, isSoup, useManual) {
+  if (useManual && it && it.origin) return unifyIngText(it.origin);
+  const p = String((it&&it.ingredients)||'').split(',').map(s=>unifyIngText(s.trim())).filter(Boolean).filter(s=>!HIDEING.includes(s));
+  let non = p.filter(s=>!['양파','채소상탕'].includes(s));
+  if (!isSoup) { const fc = String((it&&it.name)||'').slice(0,1); non = [...non].sort((a,b)=>(a.startsWith(fc)?-1:0)-(b.startsWith(fc)?-1:0)); }
+  return pickOriAll(non, 'banchan').join(', ');
+}
+
+/* 인쇄창의 '🔒 영구 추가' — 이 함수는 소스째로 인쇄창에 들어간다(toString). 인쇄창 전역(origSnap·PE_KEY·WEEK)을 쓴다.
+   데이터 칸(data-f: 반찬 이름·재료·원산지, 이유식 제목·재료·원산지줄)은 앱(window.opener)에 넘겨
+   그 주 메뉴를 고쳐 저장하고 원산지·오타를 기억시킨다. 머리글·꼬리말처럼 데이터가 아닌 칸만
+   예전처럼 칸 통째로 '__perma__' 에 기억한다. */
+async function __popupSavePerma() {
+  const btn = document.getElementById('permaBtn');
+  const reset = (t, ms) => { btn.textContent = t; btn.disabled = false; setTimeout(() => { btn.textContent = '🔒 영구 추가'; }, ms || 4000); };
+  const changed = [...document.querySelectorAll('[data-pe]')].filter(el => origSnap[el.dataset.pe] !== undefined && el.innerHTML !== origSnap[el.dataset.pe]);
+  if (!changed.length) { reset('바뀐 게 없어요', 2000); return; }
+  const dataEdits = changed.filter(el => el.dataset.f).map(el => ({ f: el.dataset.f, pe: el.dataset.pe, o: origSnap[el.dataset.pe], n: el.innerHTML }));
+  let cosm = changed.filter(el => !el.dataset.f).map(el => el.dataset.pe);
+  let res = { ok: true, learned: [], changed: [], cosmetic: [] };
+  btn.textContent = '저장 중…'; btn.disabled = true;
+  if (dataEdits.length) {
+    const op = window.opener;
+    if (!op || op.closed || typeof op.applyPrintEdits !== 'function') {
+      __showPermaResult({ ok: false, error: '메뉴 앱 창이 닫혀서 메뉴에 저장을 못 했어요. 앱에서 메뉴표를 다시 열어 고쳐 주세요' });
+      reset('!! 저장 못 함'); return;
+    }
+    try { res = await op.applyPrintEdits(WEEK, dataEdits); }
+    catch (e) { res = { ok: false, error: e.message, learned: [], changed: [], cosmetic: [] }; }
+    cosm = cosm.concat(res.cosmetic || []);
+  }
+  // 데이터로 옮긴 칸은 다음 비교 기준을 지금 글자로 — 두 번 눌러도 두 번 고치지 않게
+  if (res.ok) {
+    dataEdits.forEach(e => { if (!(res.cosmetic || []).includes(e.pe)) origSnap[e.pe] = e.n; });
+    try {
+      const map = JSON.parse(localStorage.getItem(PE_KEY) || '{}');
+      dataEdits.forEach(e => { delete map[e.pe]; });
+      localStorage.setItem(PE_KEY, JSON.stringify(map));
+    } catch (e) {}
+  }
+  let permaN = 0, permaErr = '';
+  if (cosm.length) {
+    const perma = JSON.parse(localStorage.getItem('kkakung_print_perma') || '{}');
+    cosm.forEach(pe => { const el = document.querySelector('[data-pe="' + pe + '"]'); if (el) { perma[origSnap[pe]] = el.innerHTML; permaN++; } });
+    localStorage.setItem('kkakung_print_perma', JSON.stringify(perma));
+    let pw = localStorage.getItem('menu_pw');
+    if (!pw) { pw = prompt('메뉴 편집 비밀번호 (이 기기에 저장되어 다음부터는 안 물어봅니다)'); if (pw) localStorage.setItem('menu_pw', pw); }
+    if (!pw) permaErr = '비밀번호가 필요해요';
+    else {
+      try {
+        const r = await fetch('/api/save-menu', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'upsert', password: pw, row: { id: '__perma__', yusik: { perma: perma } } }) });
+        const d = await r.json().catch(() => ({}));
+        if (!(r.ok && d.ok)) { if (r.status === 401) localStorage.removeItem('menu_pw'); permaErr = d.error || ('HTTP ' + r.status); }
+      } catch (e) { permaErr = e.message; }
+    }
+  }
+  res.permaN = permaN; res.permaErr = permaErr;
+  __showPermaResult(res);
+  reset(res.ok && !permaErr ? '✅ 저장됨' : '!! 일부 못 함');
+}
+function __showPermaResult(r) {
+  let box = document.getElementById('permaResult');
+  if (!box) {
+    box = document.createElement('div'); box.id = 'permaResult'; box.className = 'np';
+    box.style.cssText = 'margin:8px 12px;padding:10px 14px;border-radius:8px;font-size:13px;line-height:1.7;background:#FBF6EA;border:1px solid #E6D3A3;';
+    document.body.insertBefore(box, document.body.children[1]);
+  }
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const L = [];
+  if (r.error) L.push('<b style="color:#a03d16">✗ ' + esc(r.error) + '</b>');
+  if (r.saved) L.push('<b style="color:#2F5D3A">✓ 이 주 메뉴에 저장 — 주문앱·상세페이지·스티커·조리표도 이걸로 바뀌어요</b>');
+  if ((r.changed || []).length) L.push('고친 것: ' + r.changed.map(esc).join(' · '));
+  if ((r.learned || []).length) L.push('<b>다음 주부터도 이렇게:</b> ' + r.learned.map(esc).join(' · '));
+  if (r.permaN) L.push('글자 모양 고침 ' + r.permaN + '곳 기억' + (r.permaErr ? ' — <b style="color:#a03d16">서버 저장 실패: ' + esc(r.permaErr) + '</b>' : ''));
+  if (!L.length) L.push('바뀐 게 없어요');
+  box.innerHTML = L.join('<br>');
+}
+
 function printMenuTable(withNut, opts) {
   opts = opts || {};
   if (!currentMenu) { showToast('⚠️ 먼저 메뉴를 생성해주세요'); return; }
-  const allDays = currentMenu.filter(d => !d.removed);
+  // 기억한 고침(오타·이름)을 입힌 복사본으로 그린다. 칸 번호(data-f)는 currentMenu 와 같은 순서다.
+  const allDays = menuCopy(currentMenu.filter(d => !d.removed));
+  allDays.forEach(d => applyFixes([d]));
   const weekKey = document.getElementById('weekStart').value;
   const PE_KEY = 'kkakung_print_edits_' + weekKey;
+  const DF = (k, a, b, c) => ' data-f="'+[k,a,b,c].filter(x=>x!==undefined).join('|')+'"';
   const ctr = {n:0};
   const pe = () => ' data-pe="'+(ctr.n++)+'"';
   if (!allDays.length) { showToast('⚠️ 메뉴가 없어요'); return; }
@@ -5128,22 +5494,14 @@ function printMenuTable(withNut, opts) {
 
   const pickOri = pickOriAll;
 
-  function buildOri(menus) {
-    const seen=new Set(), res=[];
-    (menus||[]).forEach(m => {
-      const ord = sortI(m.ingredients||'', m.displayName||m.name||'', m.type);
-      pickOri(ord.filter(s=>!SFXALL.includes(s))).forEach(s => {
-        if (!seen.has(s)) { seen.add(s); res.push(s); }
-      });
-    });
-    return res.join(', ');
-  }
+  const buildOri = menus => _buildOriYushik({ menus });
 
   function yushikCard(day) {
     const typeOrd = {hanwoo:0, chicken:1};
     const menus = (day.menus||[]).slice().sort((a,b)=>(typeOrd[a.type]??2)-(typeOrd[b.type]??2));
     // 손으로 적어 둔 원산지줄은 sortI 를 안 거치니 여기서 통일한다('팽이국내산' → '팽이버섯국내산').
     const ori = day.origins ? unifyIngText(day.origins) : buildOri(menus);
+    const di = allDays.indexOf(day);
     const dt = formatKorDate(day.date);
     const ING_FS = 10.5, ING_LH = 1.55;          // 한 줄 약 16.3px
     // 재료가 많은 메뉴에 맞춰 한 줄에 몇 개씩 넣을지 정한다(3줄을 넘기지 않게)
@@ -5158,8 +5516,8 @@ function printMenuTable(withNut, opts) {
         const m = stageMenu(m0, STAGES_ORDER[ri]);
         const raw = m.displayName||m.name||'';
         return '<td style="padding:0;vertical-align:top;border:1px solid #E1E6DA;">'
-          +'<div style="background:'+RC[ri]+';font-size:12px;font-weight:800;padding:5px 4px;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);min-height:28px;color:#2B2622;display:flex;align-items:center;justify-content:center;" contenteditable="true" spellcheck="false"'+pe()+'>'+NUMS[ri][mi]+' '+(buildTitle(m)||buildTitle(m0))+SFXARR[ri]+'</div>'
-          +'<div style="padding:4px;font-size:'+(withNut?ING_FS:11)+'px;line-height:'+(withNut?ING_LH:1.65)+';color:#4A4540;text-align:center;height:'+ingH+'px;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;" contenteditable="true" spellcheck="false"'+pe()+'>'+fmtI(m.ingredients||'',m.type||'',raw,withNut?ingPerLine:2)+'</div>'
+          +'<div style="background:'+RC[ri]+';font-size:12px;font-weight:800;padding:5px 4px;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);min-height:28px;color:#2B2622;display:flex;align-items:center;justify-content:center;" contenteditable="true" spellcheck="false"'+pe()+DF('yt',di,mi,ri)+'>'+NUMS[ri][mi]+' '+(buildTitle(m)||buildTitle(m0))+SFXARR[ri]+'</div>'
+          +'<div style="padding:4px;font-size:'+(withNut?ING_FS:11)+'px;line-height:'+(withNut?ING_LH:1.65)+';color:#4A4540;text-align:center;height:'+ingH+'px;display:flex;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;" contenteditable="true" spellcheck="false"'+pe()+DF('yi',di,mi,ri)+'>'+fmtI(m.ingredients||'',m.type||'',raw,withNut?ingPerLine:2)+'</div>'
 
           +nutBars(m, STAGES_ORDER[ri])
           +'</td>';
@@ -5185,7 +5543,7 @@ function printMenuTable(withNut, opts) {
       +'</tr></thead>'
       +'<tbody>'+rows+'</tbody>'
       +'</table></div>'
-      +'<div class="mt-ori"><span class="mt-ori-l">원산지</span><div contenteditable="true" spellcheck="false"'+pe()+' style="flex:1;font-size:10.5px;color:#5C544D;line-height:1.6;word-break:keep-all;">'+ori+'</div></div>'
+      +'<div class="mt-ori"><span class="mt-ori-l">원산지</span><div contenteditable="true" spellcheck="false"'+pe()+DF('yo',di)+' style="flex:1;font-size:10.5px;color:#5C544D;line-height:1.6;word-break:keep-all;">'+ori+'</div></div>'
       +(withNut ? allergyBox(menus) : '')
       +(withNut ? nutBox : '')
       +'<div contenteditable="true" spellcheck="false"'+pe()+' style="font-size:12px;font-weight:700;color:#6A9E6F;text-align:center;margin-top:3mm;padding-top:2.6mm;border-top:1px dashed #D5E6CB;letter-spacing:.03em;">☆ 까꿍 디미방은 재료 궁합까지 생각하며 만듭니다 ☆</div>'
@@ -5194,6 +5552,7 @@ function printMenuTable(withNut, opts) {
 
   function yusikCard(day) {
     const items = sortBanchanItems(day.items||[]);
+    const di = allDays.indexOf(day);
     const soup  = day.soup||{};
     const dt = formatKorDate(day.date);
     const HC = '#DCEFC8'; const SC = '#F8E3BD';
@@ -5206,7 +5565,7 @@ function printMenuTable(withNut, opts) {
       // 메뉴명 첫 글자와 매칭되는 재료를 맨 앞으로 정렬
       const fc = (it.name||'').slice(0,1);
       const sortedNonS = [...nonS].sort((a,b)=>(a.startsWith(fc)?-1:0)-(b.startsWith(fc)?-1:0));
-      const oriP = pickOri(sortedNonS);
+      const oriP = [_banchanOriLine(it, false, true)].filter(Boolean);
       const allIng = [...sortedNonS,...sfxP];
       // 5개 이상이면 2줄로 균등 분할
       let ingHtml;
@@ -5217,8 +5576,8 @@ function printMenuTable(withNut, opts) {
         ingHtml = '<div>( '+allIng.join(', ')+' )</div>';
       }
       return '<td style="padding:0;vertical-align:top;border:1px solid #E1E6DA;">'
-        +'<div style="background:'+HC+';font-size:13px;font-weight:800;height:42px;display:flex;align-items:center;justify-content:center;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);padding:0 4px;color:#2B2622;" contenteditable="true" spellcheck="false"'+pe()+'>'+(idx+1)+'. '+unifyIngText(it.name||'')+'</div>'
-        +'<div style="padding:0 8px;font-size:12.5px;line-height:1.85;color:#4A4540;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;height:36mm;" contenteditable="true" spellcheck="false"'+pe()+'>'
+        +'<div style="background:'+HC+';font-size:13px;font-weight:800;height:42px;display:flex;align-items:center;justify-content:center;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);padding:0 4px;color:#2B2622;" contenteditable="true" spellcheck="false"'+pe()+DF('bn',di,idx)+'>'+(idx+1)+'. '+unifyIngText(it.name||'')+'</div>'
+        +'<div style="padding:0 8px;font-size:12.5px;line-height:1.85;color:#4A4540;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;height:36mm;" contenteditable="true" spellcheck="false"'+pe()+DF('bi',di,idx)+'>'
         +ingHtml
         +'<div style="color:#666;margin-top:4px;word-break:keep-all;">'+oriP.join(', ')+'</div>'
         +'</div></td>';
@@ -5227,7 +5586,7 @@ function printMenuTable(withNut, opts) {
       .filter(s=>!HIDEING.includes(s));
     const sNonS = sP.filter(s=>!['양파','채소상탕'].includes(s));
     const sSfx  = sP.filter(s=>['양파','채소상탕'].includes(s));
-    const sOri  = pickOri(sNonS).join(', ');
+    const sOri  = _banchanOriLine(soup, true, true);
     const natBox = '<div style="border:1px solid #D5E6CB;border-radius:10px;background:#FBFDF9;padding:9mm 10mm;text-align:center;font-size:15px;font-weight:600;line-height:2.5;color:#444;margin-top:5mm;">'
       +'<div class="gm" style="font-size:12px;font-weight:700;color:#5F9A6C;letter-spacing:.12em;margin-bottom:3mm;">— 나트륨 안내 —</div>'
       +'간은 최소화하고 재료 본연의 맛으로 만들었습니다.<br>'
@@ -5246,8 +5605,8 @@ function printMenuTable(withNut, opts) {
       +'<tr>'+cellHtml(0)+cellHtml(1)+cellHtml(2)+'</tr>'
       +'<tr>'+cellHtml(3)+cellHtml(4)
       +'<td style="padding:0;vertical-align:top;border:1px solid #E1E6DA;">'
-      +'<div style="background:'+SC+';font-size:13px;font-weight:800;height:42px;display:flex;align-items:center;justify-content:center;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);padding:0 4px;color:#2B2622;" contenteditable="true" spellcheck="false"'+pe()+'>6. '+unifyIngText(soup.name||'국')+'</div>'
-      +'<div style="padding:0 8px;font-size:12.5px;line-height:1.85;color:#4A4540;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;height:36mm;" contenteditable="true" spellcheck="false"'+pe()+'>'
+      +'<div style="background:'+SC+';font-size:13px;font-weight:800;height:42px;display:flex;align-items:center;justify-content:center;text-align:center;border-bottom:1px solid rgba(60,50,30,.08);padding:0 4px;color:#2B2622;" contenteditable="true" spellcheck="false"'+pe()+DF('sn',di)+'>6. '+unifyIngText(soup.name||'국')+'</div>'
+      +'<div style="padding:0 8px;font-size:12.5px;line-height:1.85;color:#4A4540;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;height:36mm;" contenteditable="true" spellcheck="false"'+pe()+DF('si',di)+'>'
       +(()=>{const sAll=[...sNonS,...sSfx];if(sAll.length>=5){const m=Math.ceil(sAll.length/2);return'<div>( '+sAll.slice(0,m).join(', ')+',</div><div>'+sAll.slice(m).join(', ')+' )</div>';}return'<div>( '+sAll.join(', ')+' )</div>';})()
       +'<div style="color:#666;margin-top:4px;word-break:keep-all;">'+sOri+'</div>'
       +'</div></td>'
@@ -5439,32 +5798,7 @@ function printMenuTable(withNut, opts) {
     // 앱과 같은 menu_pw 라, 한 번 넣으면 앱에서도 다시 안 묻는다.
     // 틀린 비밀번호는 401 이 오므로 지워서 다음 번에 다시 묻게 한다(앱의
     // serverWrite 와 같은 처리).
-    +'async function savePerma(){'
-    +'  saveEdits();'
-    +'  const btn=document.getElementById(\'permaBtn\');'
-    +'  const perma=JSON.parse(localStorage.getItem(\'kkakung_print_perma\')||\'{}\'  );'
-    +'  let n=0;'
-    +'  document.querySelectorAll(\'[data-pe]\').forEach(el=>{'
-    +'    const orig=origSnap[el.dataset.pe];const cur=el.innerHTML;'
-    +'    if(orig!==undefined&&cur!==orig){perma[orig]=cur;n++;}'
-    +'  });'
-    +'  localStorage.setItem(\'kkakung_print_perma\',JSON.stringify(perma));'
-    +'  if(!n){btn.textContent=\'바뀐 게 없어요\';setTimeout(()=>{btn.textContent=\'🔒 영구 추가\';},2000);return;}'
-    +'  let pw=localStorage.getItem(\'menu_pw\');'
-    +'  if(!pw){pw=prompt(\'메뉴 편집 비밀번호 (이 기기에 저장되어 다음부터는 안 물어봅니다)\');'
-    +'    if(pw)localStorage.setItem(\'menu_pw\',pw);}'
-    +'  if(!pw){btn.textContent=\'비밀번호가 필요해요\';setTimeout(()=>{btn.textContent=\'🔒 영구 추가\';},3000);return;}'
-    +'  btn.textContent=\'서버에 올리는 중…\';btn.disabled=true;'
-    +'  try{'
-    +'    const res=await fetch(\'/api/save-menu\',{method:\'POST\',headers:{\'Content-Type\':\'application/json\'},'
-    +'      body:JSON.stringify({action:\'upsert\',password:pw,row:{id:\'__perma__\',yusik:{perma:perma}}})});'
-    +'    const d=await res.json().catch(()=>({}));'
-    +'    if(res.ok&&d.ok){btn.textContent=\'✅ 영구 저장됨 (\'+n+\'곳)\';}'
-    +'    else{if(res.status===401)localStorage.removeItem(\'menu_pw\');'
-    +'      btn.textContent=\'!! 실패: \'+(d.error||(\'HTTP \'+res.status));}'
-    +'  }catch(e){btn.textContent=\'!! 못 올렸어요: \'+e.message;}'
-    +'  btn.disabled=false;setTimeout(()=>{btn.textContent=\'🔒 영구 추가\';},4000);'
-    +'}'
+    +'const savePerma='+__popupSavePerma.toString()+';'+__showPermaResult.toString()
     +'function resetEdits(){'
     +'  localStorage.removeItem(PE_KEY);'
     +'  location.reload();'
@@ -5502,7 +5836,7 @@ function printMenuTable(withNut, opts) {
     +'<button class="bc" onclick="resetEdits()">↺ 이번주 초기화</button>'
     +'<button class="bc" onclick="window.close()">닫기</button>'
     +'</div>'
-    +'<div class="ht">✏️ 텍스트 클릭해서 수정 &nbsp;|&nbsp; 📌 이번만 저장 = 이번 주차만 &nbsp;|&nbsp; 🔒 영구 추가 = 앞으로 모든 인쇄에 적용</div>'
+    +'<div class="ht">✏️ 텍스트 클릭해서 수정 &nbsp;|&nbsp; 📌 이번만 저장 = 이번 주차만 &nbsp;|&nbsp; 🔒 영구 추가 = 메뉴에 바로 저장(주문앱·스티커까지) + 원산지·오타는 다음 주에도</div>'
     +pages
     +'</body></html>';
 
