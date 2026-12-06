@@ -5358,6 +5358,7 @@ function printMenuTable(withNut, opts) {
     +'  const out=[];'
     +'  try{if(document.fonts&&document.fonts.ready)await document.fonts.ready;}catch(e){}'
     +'  for(const x of plan){'
+    +'    if(out.length)await new Promise(r=>setTimeout(r,8000));'   // 연달아 쓰면 카페가 거절했다(12-06 반찬 글)
     +'    btn.textContent=\'카페에 올리는 중... \'+(out.length+1)+\'/\'+plan.length;'
     +'    try{'
     +'      const fd=new FormData();fd.append(\'pw\',pw);fd.append(\'kind\',x.kind);fd.append(\'subject\',x.subject);'
